@@ -3,12 +3,15 @@ import math
 from pathlib import Path
 
 import joblib
+import matplotlib.pyplot as plt
 import pandas as pd
 from sklearn.pipeline import Pipeline
 
 
 # 이 파일 위치에서 학습이 끝난 파이프라인을 불러옵니다.
-MODEL_PATH = Path(__file__).resolve().parent / "model.joblib"
+PROJECT_DIR = Path(__file__).resolve().parent
+MODEL_PATH = PROJECT_DIR / "model.joblib"
+FIGURES_DIR = PROJECT_DIR / "figures"
 
 # 학습할 때 사용한 열 이름과 순서를 그대로 유지합니다.
 FEATURE_COLUMNS = [
@@ -185,6 +188,46 @@ def get_weather_inputs() -> dict[str, float]:
     }
 
 
+def ask_service_conditions() -> tuple[str, str]:
+    """공휴일 여부와 자전거 서비스 운영 여부를 입력받습니다."""
+    holiday = ask_choice(
+        "공휴일 여부",
+        {"1": "No Holiday", "2": "Holiday"},
+        "1",
+    )
+    functioning_day = ask_choice(
+        "자전거 대여 서비스 운영 여부",
+        {"1": "Yes", "2": "No"},
+        "1",
+    )
+    return holiday, functioning_day
+
+
+def build_prediction_frame(
+    selected_date: date,
+    hours: list[int],
+    weather: dict[str, float],
+    holiday: str,
+    functioning_day: str,
+) -> pd.DataFrame:
+    """날짜와 조건을 모델이 학습한 열 이름 및 순서로 변환합니다."""
+    rows = []
+    for hour in hours:
+        # 날짜에서 요일, 월, 계절을 계산하고 한 시간의 입력 행을 만듭니다.
+        rows.append(
+            {
+                **weather,
+                "Hour": hour,
+                "DayOfWeek": selected_date.weekday(),
+                "Month": selected_date.month,
+                "Seasons": SEASON_BY_MONTH[selected_date.month],
+                "Holiday": holiday,
+                "Functioning Day": functioning_day,
+            }
+        )
+    return pd.DataFrame(rows, columns=FEATURE_COLUMNS)
+
+
 def predict_hourly_rentals(model: Pipeline) -> None:
     """사용자 입력을 학습 스키마로 만들어 시간당 대여량을 예측합니다."""
     print("\n시간당 대여량 예측을 시작합니다.")
@@ -196,28 +239,14 @@ def predict_hourly_rentals(model: Pipeline) -> None:
     weather = get_weather_inputs()
 
     # 번호 선택 결과를 학습 때 사용한 범주형 문자열로 변환합니다.
-    holiday = ask_choice(
-        "공휴일 여부",
-        {"1": "No Holiday", "2": "Holiday"},
-        "1",
+    holiday, functioning_day = ask_service_conditions()
+    input_data = build_prediction_frame(
+        selected_date,
+        [hour],
+        weather,
+        holiday,
+        functioning_day,
     )
-    functioning_day = ask_choice(
-        "자전거 대여 서비스 운영 여부",
-        {"1": "Yes", "2": "No"},
-        "1",
-    )
-
-    # 학습 데이터 기준으로 월, 요일, 계절을 날짜에서 자동으로 계산합니다.
-    input_row = {
-        **weather,
-        "Hour": hour,
-        "DayOfWeek": selected_date.weekday(),
-        "Month": selected_date.month,
-        "Seasons": SEASON_BY_MONTH[selected_date.month],
-        "Holiday": holiday,
-        "Functioning Day": functioning_day,
-    }
-    input_data = pd.DataFrame([input_row], columns=FEATURE_COLUMNS)
 
     # 예측 결과가 음수이면 물리적으로 가능한 최솟값인 0으로 바꿉니다.
     prediction = float(model.predict(input_data)[0])
@@ -230,6 +259,99 @@ def predict_hourly_rentals(model: Pipeline) -> None:
         "안내: 이 값은 서울시 전체의 시간당 예상 대여 건수이며, "
         "개별 대여소의 잔여 자전거 수가 아닙니다."
     )
+
+
+def compare_hourly_demand(model: Pipeline) -> None:
+    """같은 날짜와 날씨 조건으로 24시간 대여량을 비교합니다."""
+    print("\n시간대별 대여 수요 비교를 시작합니다.")
+    print("모든 시간대의 기상 조건이 입력한 값과 같다고 가정한 시뮬레이션입니다.")
+    print("날씨 값은 예측하려는 날짜의 예보를 입력해 주세요.")
+
+    # 날짜와 기상 조건, 운영 정보를 한 번 입력해 모든 시간대에 재사용합니다.
+    selected_date = ask_date(date.today())
+    weather = get_weather_inputs()
+    holiday, functioning_day = ask_service_conditions()
+    hours = list(range(24))
+    input_data = build_prediction_frame(
+        selected_date,
+        hours,
+        weather,
+        holiday,
+        functioning_day,
+    )
+
+    # 기존 학습 모델로 한 번에 24개 시간대를 예측하고 음수는 0으로 처리합니다.
+    raw_predictions = model.predict(input_data)
+    predictions = [
+        max(0, int(round(float(value)))) for value in raw_predictions
+    ]
+
+    # 시간대별 예상 건수를 표로 보여줍니다.
+    print(f"\n{selected_date.isoformat()} 시간대별 예상 대여량")
+    print(f"{'시간':<10}{'예상 대여량':>14}")
+    print("-" * 24)
+    for hour, prediction in zip(hours, predictions):
+        print(f"{hour:02d}:00{'':<5}{prediction:>9,}건")
+
+    # 가장 높고 낮은 시간과 하루 전체 예상 대여량을 계산합니다.
+    highest_hour = max(hours, key=predictions.__getitem__)
+    lowest_hour = min(hours, key=predictions.__getitem__)
+    print(
+        f"\n예상 수요가 가장 높은 시간: {highest_hour:02d}:00 "
+        f"({predictions[highest_hour]:,}건)"
+    )
+    print(
+        f"예상 수요가 가장 낮은 시간: {lowest_hour:02d}:00 "
+        f"({predictions[lowest_hour]:,}건)"
+    )
+    print(f"일일 예상 총 대여량: {sum(predictions):,}건")
+    print(
+        "안내: 예측값은 서울시 전체의 예상 대여 건수이며, 실제 혼잡도나 "
+        "개별 대여소의 자전거 잔여량을 의미하지 않습니다."
+    )
+
+    # 시간대별 값을 선 그래프로 그리고 최대·최소 수요 지점을 표시합니다.
+    figure, axis = plt.subplots(figsize=(11, 6))
+    axis.plot(hours, predictions, marker="o", color="steelblue")
+    axis.scatter(
+        highest_hour,
+        predictions[highest_hour],
+        color="red",
+        zorder=3,
+        label="Highest demand",
+    )
+    axis.scatter(
+        lowest_hour,
+        predictions[lowest_hour],
+        color="green",
+        zorder=3,
+        label="Lowest demand",
+    )
+    axis.annotate(
+        f"Highest: {predictions[highest_hour]:,}",
+        (highest_hour, predictions[highest_hour]),
+        xytext=(0, 10),
+        textcoords="offset points",
+        ha="center",
+    )
+    axis.annotate(
+        f"Lowest: {predictions[lowest_hour]:,}",
+        (lowest_hour, predictions[lowest_hour]),
+        xytext=(0, -18),
+        textcoords="offset points",
+        ha="center",
+    )
+    axis.set_title("Predicted Hourly Bike Rental Demand")
+    axis.set_xlabel("Hour")
+    axis.set_ylabel("Predicted Rented Bike Count")
+    axis.set_xticks(hours)
+    axis.legend()
+    figure.tight_layout()
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    graph_path = FIGURES_DIR / "hourly_demand_prediction.png"
+    figure.savefig(graph_path, dpi=300)
+    plt.close(figure)
+    print(f"\n시간대별 예측 그래프를 저장했습니다: {graph_path}")
 
 
 def main() -> None:
@@ -258,16 +380,19 @@ def main() -> None:
     while True:
         print("\n메뉴")
         print("1. 시간당 대여량 예측")
+        print("2. 시간대별 대여 수요 비교")
         print("0. 종료")
         selection = input("메뉴 번호를 선택하세요: ").strip()
 
         if selection == "1":
             predict_hourly_rentals(model)
+        elif selection == "2":
+            compare_hourly_demand(model)
         elif selection == "0":
             print("Seoul Bike Predictor를 종료합니다.")
             break
         else:
-            print("1 또는 0을 입력해 주세요.")
+            print("1, 2 또는 0을 입력해 주세요.")
 
 
 if __name__ == "__main__":
