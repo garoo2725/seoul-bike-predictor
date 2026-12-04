@@ -1,0 +1,2 @@
+﻿model,cv_r2_mean,cv_r2_std,test_r2,test_mae,test_rmse,train_rows,evaluation_rows,best_parameters
+RandomForestRegressor (tuned),0.8979964161195344,0.010266184566537233,0.9014051926191582,119.00633181126331,202.6799337695171,7008,1752,"{""model__max_depth"": null, ""model__min_samples_leaf"": 1, ""model__n_estimators"": 150}"
